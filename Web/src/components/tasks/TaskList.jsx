@@ -275,14 +275,14 @@ function TaskList() {
   return (<>
 
       <TaskFlow tasks={tasks} workerRunning={workerRunning}/>
-      <div
+      {/* <div
       className={`fixed bottom-4 left-4 flex items-center gap-2 px-4 py-2 rounded-lg shadow-lg text-white ${
         workerRunning ? "bg-green-600" : "bg-red-600"
       }`}
     >
       <span className="h-3 w-3 rounded-full bg-white"></span>
       <span>Worker {workerRunning ? "Running" : "Stopped"}</span>
-    </div>
+    </div> */}
     <div className="task-list-layout">
       
 
