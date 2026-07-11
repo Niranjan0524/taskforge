@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   CircleAlert,
   Copy,
+  Activity,
+  ArrowUpRight,
   FileJson,
   Gauge,
   Plus,
@@ -129,6 +131,7 @@ function CreateTaskPage() {
           <Plus size={16} />
           Create task
         </div>
+
         <h1>Shape a task before it enters the queue.</h1>
         <p>
           Configure the task type, priority, retry policy, and JSON payload.
@@ -257,6 +260,19 @@ function CreateTaskPage() {
               <Copy size={16} />
             </div>
             <pre>{formatJson(taskPreview)}</pre>
+          </div>
+
+          <div className="dashboard-status-callout">
+            <div className="dashboard-status-icon">
+              <Activity size={18} />
+            </div>
+            <div>
+              <span>Next stop</span>
+              <p>Go to Dashboard to view the live status of the tasks.</p>
+            </div>
+            <a className="dashboard-status-link" href="#dashboard" aria-label="Go to Dashboard">
+              <ArrowUpRight size={17} />
+            </a>
           </div>
 
           {createdTask ? (
