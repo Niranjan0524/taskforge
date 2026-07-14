@@ -4,6 +4,7 @@ import {
   BarChart3,
   CheckCircle2,
   Clock3,
+  CloudSun,
   FileJson,
   Gauge,
   Plus,
@@ -61,6 +62,16 @@ function HomePage() {
       <TopNav />
 
       <div className="hero-grid">
+        <div className="free-tier-note" role="note">
+          <span className="free-tier-icon">
+            <CloudSun size={18} />
+          </span>
+          <p>
+            💀 If server feels a little sleepy, don't panic. The server is just waking
+            up from its <span className="font-bold text-orange-500">free-tier</span> nap.
+          </p>
+        </div>
+
         <div className="hero-copy">
           <div className="eyebrow">
             <Gauge size={16} />
