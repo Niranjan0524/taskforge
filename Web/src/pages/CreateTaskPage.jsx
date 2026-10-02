@@ -8,6 +8,7 @@ import {
   Copy,
   Activity,
   ArrowUpRight,
+  CloudSun,
   FileJson,
   Gauge,
   Plus,
@@ -127,6 +128,18 @@ function CreateTaskPage() {
           <ArrowLeft size={16} />
           Home
         </a>
+        <div className="create-task-note" role="note">
+          <span className="free-tier-icon">
+            <CloudSun size={18} />
+          </span>
+          <div>
+            <strong>Try the full TaskForge loop</strong>
+            <p>
+              Create a few tasks, then open the Dashboard to watch them move in real time.
+              While a task is pending or running, try cancelling or deleting it to see the queue respond.
+            </p>
+          </div>
+        </div>
         <div className="eyebrow">
           <Plus size={16} />
           Create task

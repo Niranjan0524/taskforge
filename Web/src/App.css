@@ -543,6 +543,7 @@ h1 {
 }
 
 .page-heading {
+  position: relative;
   padding: 20px 0 34px;
 }
 
@@ -572,6 +573,62 @@ h1 {
   color: var(--text-soft);
   font-size: 17px;
   line-height: 1.7;
+}
+
+.create-task-note {
+  position: absolute;
+  top: 0;
+  right: 24px;
+  z-index: 3;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: min(410px, calc(100% - 48px));
+  border: 1px solid rgba(221, 112, 11, 0.28);
+  border-radius: 8px;
+  background:
+    linear-gradient(135deg, rgba(252, 248, 216, 0.72), rgba(217, 218, 223, 0.5)),
+    rgba(255, 255, 255, 0.34);
+  padding: 13px 14px;
+  box-shadow: 0 14px 42px rgba(42, 42, 37, 0.08);
+  transform: rotate(1.2deg);
+}
+
+.create-task-note::before {
+  content: '';
+  position: absolute;
+  top: -18px;
+  left: 34px;
+  width: 1px;
+  height: 18px;
+  background: rgba(124, 125, 117, 0.38);
+}
+
+.create-task-note::after {
+  content: '';
+  position: absolute;
+  top: -22px;
+  left: 29px;
+  width: 11px;
+  height: 11px;
+  border: 1px solid rgba(221, 112, 11, 0.34);
+  border-radius: 999px;
+  background: rgba(252, 248, 216, 0.92);
+  box-shadow: 0 4px 12px rgba(42, 42, 37, 0.14);
+}
+
+.create-task-note p {
+  max-width: none;
+  margin: 4px 0 0;
+  color: var(--text-soft);
+  font-family: 'Geist Mono', ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.create-task-note strong {
+  color: var(--ink);
+  font-size: 13px;
 }
 
 .create-grid {
@@ -1348,8 +1405,17 @@ h1 {
     transform: none;
   }
 
+  .create-task-note {
+    position: static;
+    width: 100%;
+    margin-bottom: 10px;
+    transform: none;
+  }
+
   .free-tier-note::before,
-  .free-tier-note::after {
+  .free-tier-note::after,
+  .create-task-note::before,
+  .create-task-note::after {
     display: none;
   }
 
