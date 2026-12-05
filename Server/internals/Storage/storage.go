@@ -25,6 +25,9 @@ type Storage interface {
 	GetAllTasks(ctx context.Context) ([]Task, error)
 	DeleteTask(ctx context.Context, taskId string) error
 	PopTask(ctx context.Context) (Task, error)
+	RenewTaskLease(ctx context.Context, taskId string) error
+	RecoverStaleTask(ctx context.Context, taskId string) (bool, error)
+	RetryTask(ctx context.Context, taskId string) error
 	MarkTaskRunning(ctx context.Context, taskId string) error
 	MarkTaskCompleted(ctx context.Context, taskId string) error
 	MarkTaskFailed(ctx context.Context, taskId string) error

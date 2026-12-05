@@ -54,6 +54,9 @@ func shouldFail() bool {
 func checkIfCancelled(store storage.Storage, ctx context.Context, task storage.Task) (bool, error) {
 
 	for i := 0; i < 10; i++ {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		check, err := store.IsCancelled(ctx, task)
 		if err != nil {
 			continue

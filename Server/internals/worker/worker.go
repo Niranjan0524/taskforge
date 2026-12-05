@@ -79,8 +79,12 @@ func (p *WorkerPool) runWorker(ctx context.Context, workerID int) {
 				continue
 			}
 
-			if err := ExecuteTask(p.store, ctx, task); err != nil {
+			if err := p.executeWithLease(ctx, task); err != nil {
 				log.Println("error executing task:", err)
+				if ctx.Err() != nil {
+					// Leave the processing lease for recovery after shutdown or lease loss.
+					continue
+				}
 
 				// Check if task was cancelled
 				if err.Error() == CancelledTaskError {
@@ -89,22 +93,8 @@ func (p *WorkerPool) runWorker(ctx context.Context, workerID int) {
 					continue
 				}
 
-				// Regular execution error - mark as failed
-				markErr := p.store.MarkTaskFailed(ctx, task.ID)
-
-				if markErr != nil {
-					log.Println("error marking task failed:", markErr)
-				}
-
-				toRequeue, reqErr := p.store.CheckAndRetryTask(ctx, task.ID)
-				if toRequeue == false {
-					fmt.Println("Error in updating the Retry", reqErr)
-					continue
-				}
-				// move back to queue
-				err := p.store.Requeue(ctx, task.ID)
-				if err != nil {
-					fmt.Println(err)
+				if retryErr := p.store.RetryTask(ctx, task.ID); retryErr != nil {
+					log.Printf("error retrying task %s: %v", task.ID, retryErr)
 				}
 				continue
 			}
@@ -116,28 +106,55 @@ func (p *WorkerPool) runWorker(ctx context.Context, workerID int) {
 	}
 }
 
+func (p *WorkerPool) executeWithLease(ctx context.Context, task storage.Task) error {
+	taskCtx, cancel := context.WithCancel(ctx)
+	stopRenewal := make(chan struct{})
+	renewalDone := make(chan struct{})
+	go func() {
+		defer close(renewalDone)
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopRenewal:
+				return
+			case <-taskCtx.Done():
+				return
+			case <-ticker.C:
+				if err := p.store.RenewTaskLease(taskCtx, task.ID); err != nil {
+					log.Printf("lost lease for task %s: %v", task.ID, err)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	err := ExecuteTask(p.store, taskCtx, task)
+	close(stopRenewal)
+	<-renewalDone
+	cancel()
+	return err
+}
+
 func (p *WorkerPool) runRecoveryWorker(ctx context.Context) {
 	fmt.Println("Running recovery Routine")
 	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
 
-	for range ticker.C {
-		staleTasks, err := p.store.GetStaleTasks(ctx)
-
-		if err != nil {
-			fmt.Println("Error", err)
+	for {
+		select {
+		case <-ctx.Done():
 			return
-		}
-
-		for _, taskID := range staleTasks {
-			toRequeue, reqErr := p.store.CheckAndRetryTask(ctx, taskID)
-			if toRequeue == false {
-				fmt.Println("Error in updating the Retry", reqErr)
+		case <-ticker.C:
+			staleTasks, err := p.store.GetStaleTasks(ctx)
+			if err != nil {
+				log.Println("error finding stale tasks:", err)
 				continue
 			}
-			// move back to queue
-			err := p.store.Requeue(ctx, taskID)
-			if err != nil {
-				fmt.Println(err)
+			for _, taskID := range staleTasks {
+				if _, err := p.store.RecoverStaleTask(ctx, taskID); err != nil {
+					log.Printf("error recovering task %s: %v", taskID, err)
+				}
 			}
 		}
 	}
