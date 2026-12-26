@@ -20,6 +20,7 @@ import { createTask } from '@/api/tasks'
 import TopNav from '@/components/layout/TopNav'
 
 const payloadTemplates = {
+  checksum: { text: 'Hello, TaskForge!', duration_ms: 1000 },
   send_email: {
     to: 'team@taskforge.dev',
     subject: 'Worker queue update',
@@ -43,10 +44,10 @@ function formatJson(value) {
 }
 
 function CreateTaskPage() {
-  const [taskType, setTaskType] = useState('send_email')
+  const [taskType, setTaskType] = useState('checksum')
   const [priority, setPriority] = useState(1)
   const [maxRetries, setMaxRetries] = useState(3)
-  const [payload, setPayload] = useState(formatJson(payloadTemplates.send_email))
+  const [payload, setPayload] = useState(formatJson(payloadTemplates.checksum))
   const [createdTask, setCreatedTask] = useState(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [infoIsHovered, setInfoIsHovered] = useState(false);
@@ -85,8 +86,8 @@ function CreateTaskPage() {
   const handleSubmit = async (event) => {
     event.preventDefault()
 
-    if (parsedPayload.error) {
-      toast.error('Fix the payload JSON before submitting.')
+    if (parsedPayload.error || !parsedPayload.data || Array.isArray(parsedPayload.data) || typeof parsedPayload.data !== 'object') {
+      toast.error('Payload must be a valid JSON object.')
       return
     }
 
@@ -112,10 +113,10 @@ function CreateTaskPage() {
   }
 
   const resetForm = () => {
-    setTaskType('send_email')
+    setTaskType('checksum')
     setPriority(5)
     setMaxRetries(3)
-    setPayload(formatJson(payloadTemplates.send_email))
+    setPayload(formatJson(payloadTemplates.checksum))
     setCreatedTask(null)
   }
 
@@ -136,7 +137,7 @@ function CreateTaskPage() {
             <strong>Try the full TaskForge loop</strong>
             <p>
               Create a few tasks, then open the Dashboard to watch them move in real time.
-              While a task is pending or running, try cancelling or deleting it to see the queue respond.
+              Try cancelling a pending or running task. Cancel running tasks before deleting them.
             </p>
           </div>
         </div>
@@ -165,8 +166,9 @@ function CreateTaskPage() {
           <label className="field-group">
             <span>Task type</span>
             <select value={taskType} onChange={handleTypeChange}>
-              <option value="send_email">send_email</option>
-              <option value="generate_report">generate_report</option>
+              <option value="checksum">checksum (SHA-256)</option>
+              <option value="send_email">send_email (simulation)</option>
+              <option value="generate_report">generate_report (simulation)</option>
               <option value="custom">custom</option>
             </select>
           </label>

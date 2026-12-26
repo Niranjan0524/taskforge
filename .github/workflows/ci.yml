@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Server/go.mod
+          cache-dependency-path: Server/go.sum
+      - name: Install Redis for isolated integration tests
+        run: sudo apt-get update && sudo apt-get install -y redis-server
+      - name: Check Go formatting
+        run: |
+          test -z "$(gofmt -l cmd internals)"
+      - name: Test concurrency and Redis integration
+        run: go test -race -tags=integration ./...
+      - name: Build API and worker
+        run: go build ./cmd/...
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: Web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build

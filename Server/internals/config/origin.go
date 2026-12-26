@@ -13,10 +13,6 @@ func OriginAllowed(origin string) bool {
 	}
 
 	allowedOrigins := os.Getenv("ORIGIN_URL")
-	if allowedOrigins == "" {
-		return true
-	}
-
 	for _, allowed := range strings.Split(allowedOrigins, ",") {
 		allowed = normalizeOrigin(allowed)
 		if allowed == "*" || allowed == origin {
@@ -25,9 +21,7 @@ func OriginAllowed(origin string) bool {
 	}
 
 	host := originHost(origin)
-	return host == "localhost" ||
-		strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".vercel.app")
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 func normalizeOrigin(origin string) string {

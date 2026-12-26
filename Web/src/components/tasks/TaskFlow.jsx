@@ -15,7 +15,6 @@ import {
   buildQueueNodeData,
   createInitialQueueNodes,
   FLOW_EDGES,
-  FLOW_EDGES_RUNNING,
   groupTasksByStatus,
 } from './flowUtils'
 import './TaskFlow.css'
@@ -30,13 +29,14 @@ function TaskFlow({ tasks = []  }) {
   const [selectedTask, setSelectedTask] = useState(null)
   
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes)
-  const [edges, setEdges, onEdgesChange] = useEdgesState(FLOW_EDGES_RUNNING)
+  const [edges, setEdges, onEdgesChange] = useEdgesState(FLOW_EDGES)
 
   const handleTaskClick = useCallback((task) => {
     setSelectedTask(task)
   }, [])
 
   const tasksByStatus = useMemo(() => groupTasksByStatus(tasks), [tasks])
+  const renderedEdges = useMemo(() => edges.map((edge) => ({ ...edge, animated: tasksByStatus.running.length > 0 })), [edges, tasksByStatus.running.length])
 
   const queueNodeData = useMemo(
     () => buildQueueNodeData(tasksByStatus, handleTaskClick),
@@ -70,7 +70,7 @@ function TaskFlow({ tasks = []  }) {
       <div className="taskflow-canvas">
         <ReactFlow
           nodes={nodes}
-          edges={edges}
+          edges={renderedEdges}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
@@ -102,7 +102,7 @@ function TaskFlow({ tasks = []  }) {
 
       <TaskDetailsDrawer
         open={Boolean(selectedTask)}
-        task={selectedTask}
+        task={selectedTask && tasks.find((task) => task.id === selectedTask.id)}
         onClose={() => setSelectedTask(null)}
       />
     </section>

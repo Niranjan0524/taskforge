@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/Niranjan0524/taskforge/server/internals/Storage/redisStore"
 	"github.com/Niranjan0524/taskforge/server/internals/config"
@@ -18,84 +21,108 @@ import (
 )
 
 func main() {
-
-	if err := godotenv.Load(); err != nil {
-		log.Println("No .env file found")
-	}
-	go webSockets.WsHub.Run()
-	router := gin.New()
-
-	router.Use(gin.Logger())
-	router.Use(corsMiddleware())
-	// router.Use(gin.Recovery())
-
-	fmt.Println("API server")
-
-	ctx := context.Background()
+	_ = godotenv.Load()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 	redisOptions, err := config.RedisOptionsFromEnv()
 	if err != nil {
-		log.Fatal("Invalid redis config", err)
+		log.Fatal("invalid Redis config: ", err)
 	}
 	rdb := redis.NewClient(redisOptions)
-	store := redisStore.NewRedisStore(rdb)
-
+	defer rdb.Close()
 	if err := rdb.Ping(ctx).Err(); err != nil {
-		log.Fatal("Failed to connect to redis", err)
+		log.Fatal("connect to Redis: ", err)
+	}
+	store := redisStore.NewRedisStore(rdb)
+	count, err := config.WorkerCount(true)
+	if err != nil {
+		log.Fatal(err)
 	}
 
-	log.Println("Connected to redis")
+	go webSockets.WsHub.Run()
 	go webSockets.StartTaskStatusSubscriber(ctx, rdb)
-	workerPool := worker.NewWorkerPool(store, 2, rdb)
-	go func() {
-		if err := workerPool.Start(ctx); err != nil {
-			log.Println("worker stopped:", err)
-		}
-	}()
+	workerDone := make(chan struct{})
+	if count > 0 {
+		go func() {
+			defer close(workerDone)
+			_ = worker.NewWorkerPool(store, count, rdb).Start(ctx)
+		}()
+	} else {
+		close(workerDone)
+	}
 
+	router := gin.New()
+	router.Use(gin.Logger(), gin.Recovery(), corsMiddleware())
 	router.GET("/test", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{
-			"message":  "Working",
-			"ClientIp": ctx.ClientIP(),
-		})
+		ctx.JSON(http.StatusOK, gin.H{"message": "Working", "ClientIp": ctx.ClientIP()})
+	})
+	router.GET("/healthz", func(c *gin.Context) {
+		timeout, stop := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer stop()
+		if err := rdb.Ping(timeout).Err(); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unavailable"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
-	authorized := router.Group("/", handlers.ValidateUser())
-
-	authorized.POST("/api/task", handlers.CreateTask(store))
-	authorized.GET("/api/task/:id/status", handlers.GetTaskStatus(store))
-	authorized.GET("/api/task/:id", handlers.GetTask(store))
-	authorized.GET("/api/tasks", handlers.GetAllTasks(store))
-	authorized.DELETE("/api/tasks/:id", handlers.DeleteTask(store))
-	authorized.DELETE("/api/tasks/cancel/:id", handlers.CancelTask(store))
+	// This is intentionally a single-operator local demo, not an authenticated public service.
+	router.POST("/api/task", handlers.CreateTask(store))
+	router.GET("/api/task/:id/status", handlers.GetTaskStatus(store))
+	router.GET("/api/task/:id", handlers.GetTask(store))
+	router.GET("/api/tasks", handlers.GetAllTasks(store))
+	router.DELETE("/api/tasks/:id", handlers.DeleteTask(store))
+	router.DELETE("/api/tasks/cancel/:id", handlers.CancelTask(store))
 	router.GET("/ws", webSockets.WebSocketHandler)
 
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
-
-	if err := router.Run("0.0.0.0:" + port); err != nil {
-		log.Fatalf("failed to run server: %v", err)
+	host := os.Getenv("HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	server := &http.Server{Addr: host + ":" + port, Handler: router, ReadHeaderTimeout: 5 * time.Second}
+	errs := make(chan error, 1)
+	go func() { errs <- server.ListenAndServe() }()
+	select {
+	case <-ctx.Done():
+	case err := <-errs:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("HTTP server: %v", err)
+		}
+		cancel()
+	}
+	shutdown, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	if err := server.Shutdown(shutdown); err != nil {
+		log.Printf("HTTP shutdown: %v", err)
+	}
+	select {
+	case <-workerDone:
+	case <-shutdown.Done():
+		log.Print("worker shutdown deadline reached; leases will be recovered")
 	}
 }
 
 func corsMiddleware() gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		origin := ctx.Request.Header.Get("Origin")
-
-		if config.OriginAllowed(origin) {
+		if origin != "" && !config.OriginAllowed(origin) {
+			ctx.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "origin not allowed"})
+			return
+		}
+		if origin != "" {
 			ctx.Writer.Header().Set("Access-Control-Allow-Origin", origin)
 			ctx.Writer.Header().Set("Vary", "Origin")
 		}
-
 		ctx.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		ctx.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-
 		if ctx.Request.Method == http.MethodOptions {
 			ctx.AbortWithStatus(http.StatusNoContent)
 			return
 		}
-
 		ctx.Next()
 	}
 }

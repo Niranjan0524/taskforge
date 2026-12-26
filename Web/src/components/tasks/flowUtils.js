@@ -56,14 +56,14 @@ export const FLOW_EDGES = [
     animated: false,
   },
   {
-    id: 'running-failed',
+    id: 'running-retry',
     source: 'running',
-    target: 'failed',
+    target: 'pending',
     animated: false,
   },
   {
     id: 'running-dead',
-    source: 'failed',
+    source: 'running',
     target: 'dead',
     animated: false,
   },
@@ -88,9 +88,9 @@ export const FLOW_EDGES_RUNNING = [
     animated: true,
   },
   {
-    id: 'running-failed',
+    id: 'running-retry',
     source: 'running',
-    target: 'failed',
+    target: 'pending',
     animated: true,
   },
   {
@@ -101,7 +101,7 @@ export const FLOW_EDGES_RUNNING = [
   },
   {
     id: 'running-dead',
-    source: 'failed',
+    source: 'running',
     target: 'dead',
     animated: true,
   },

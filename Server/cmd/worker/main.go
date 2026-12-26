@@ -31,9 +31,15 @@ func main() {
 	rdb := redis.NewClient(redisOptions)
 	defer rdb.Close()
 
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Fatal("connect to Redis: ", err)
+	}
 	store := redisStore.NewRedisStore(rdb)
-
-	workerPool := worker.NewWorkerPool(store, 2, rdb)
+	count, err := config.WorkerCount(false)
+	if err != nil {
+		log.Fatal(err)
+	}
+	workerPool := worker.NewWorkerPool(store, count, rdb)
 
 	log.Println("TaskForge worker started")
 
