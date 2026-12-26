@@ -9,9 +9,11 @@ function buildTaskSignature(tasks) {
     .join('|')
 }
 
+const EMPTY_TASKS = []
+
 function QueueNode({ data, selected }) {
   const title = data?.title || 'Status'
-  const tasks = Array.isArray(data?.tasks) ? data.tasks : []
+  const tasks = Array.isArray(data?.tasks) ? data.tasks : EMPTY_TASKS
   const visibleTasks = useMemo(() => tasks.slice(0, 5), [tasks])
   const moreCount = Math.max(tasks.length - visibleTasks.length, 0)
   const taskCount = tasks.length
@@ -22,13 +24,15 @@ function QueueNode({ data, selected }) {
   const taskSignature = useMemo(() => buildTaskSignature(tasks), [tasks])
 
   useEffect(() => {
-    setPulse(true)
-
-    const timeout = window.setTimeout(() => {
-      setPulse(false)
-    }, 260)
-
-    return () => window.clearTimeout(timeout)
+    let timeout
+    const frame = window.requestAnimationFrame(() => {
+      setPulse(true)
+      timeout = window.setTimeout(() => setPulse(false), 260)
+    })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(timeout)
+    }
   }, [taskSignature])
 
   return (

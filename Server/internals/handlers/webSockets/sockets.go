@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	storage "github.com/Niranjan0524/taskforge/server/internals/Storage"
 	"github.com/Niranjan0524/taskforge/server/internals/config"
@@ -25,14 +26,14 @@ var upgrader = websocket.Upgrader{
 }
 
 type Hub struct {
-	Clients          map[*websocket.Conn]bool
+	Clients          map[*websocket.Conn]*sync.Mutex
 	Broadcast        chan []byte
 	mu               sync.RWMutex
 	lastWorkerStatus string
 }
 
 var WsHub = &Hub{
-	Clients:   make(map[*websocket.Conn]bool),
+	Clients:   make(map[*websocket.Conn]*sync.Mutex),
 	Broadcast: make(chan []byte, 64),
 }
 
@@ -48,17 +49,22 @@ func WebSocketHandler(c *gin.Context) {
 		conn.Close()
 	}()
 
+	writeMu := &sync.Mutex{}
+	writeMu.Lock()
 	WsHub.mu.Lock()
-	WsHub.Clients[conn] = true
+	WsHub.Clients[conn] = writeMu
 	status := WsHub.lastWorkerStatus
 	WsHub.mu.Unlock()
 
 	if status != "" {
 		if data, err := MarshalWorkerStatus(status); err == nil {
-			conn.WriteMessage(websocket.TextMessage, data)
+			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_ = conn.WriteMessage(websocket.TextMessage, data)
 		}
 	}
 
+	writeMu.Unlock()
+	conn.SetReadLimit(4096)
 	for {
 		_, _, err := conn.ReadMessage()
 
@@ -71,17 +77,20 @@ func WebSocketHandler(c *gin.Context) {
 func (h *Hub) Run() {
 	for msg := range h.Broadcast {
 		h.mu.RLock()
-		clients := make([]*websocket.Conn, 0, len(h.Clients))
-		for conn := range h.Clients {
-			clients = append(clients, conn)
+		clients := make(map[*websocket.Conn]*sync.Mutex, len(h.Clients))
+		for conn, mu := range h.Clients {
+			clients[conn] = mu
 		}
 		h.mu.RUnlock()
 
-		for _, conn := range clients {
+		for conn, mu := range clients {
+			mu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			err := conn.WriteMessage(
 				websocket.TextMessage,
 				msg,
 			)
+			mu.Unlock()
 			if err != nil {
 				conn.Close()
 				h.mu.Lock()

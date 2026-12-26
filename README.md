@@ -1,179 +1,260 @@
 # TaskForge
 
-TaskForge is a background-task demo built with Go, Redis, and React. A client submits work through an HTTP API; the API stores a task and queues its ID in Redis; Go worker goroutines process queued tasks; and a dashboard displays task state with live updates over WebSockets.
+A priority-aware background job processing system built with **Go, Redis, and React**. TaskForge demonstrates how an HTTP API, independently scalable workers, and a live dashboard can coordinate work while handling retries, cancellation, and worker failure.
 
-The task handlers are currently simulations. They print the selected task type and payload, then spend about ten seconds checking for cancellation. They do not send email, generate a report, or resize an image.
+[Live demo](https://taskforge-rose.vercel.app/) · [Architecture](#architecture) · [Quick start](#quick-start) · [API](#api) · [Testing](#testing)
 
-## How it works
+> **Scope:** Single-operator engineering project. The queue and workers are real; email/report/image handlers are illustrative simulations. The new checksum handler performs actual SHA-256 computation. The public demo may run a different revision. Authentication, durable external side effects, and production hardening are outside this project's current scope.
 
-```text
-React dashboard ── REST ──► Gin API ──► Redis task record + priority sorted set
-       ▲                                  ▲
-       │ WebSocket                        │ pop and update
-       │                                  │
-       └── WebSocket hub ◄── Redis Pub/Sub ◄── Go worker pool
+## Features
+
+- Priority scheduling (0–10), oldest-first within the same priority, with concurrent Go workers.
+- Atomic claim and transition using Redis optimistic transactions; per-attempt fencing tokens prevent stale workers from overwriting newer results.
+- Leases, heartbeat renewal, stale-task recovery, bounded exponential retry backoff with jitter, and a dead-letter queue.
+- Cancellation for pending and running tasks, guarded deletion, and persistent task status, timestamps, error and result.
+- React Flow dashboard with live WebSocket invalidation, automatic reconnect, and REST snapshot reconciliation.
+- Local SHA-256 and JSON echo handlers, plus deterministic failure simulation for demonstrating retry behavior.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[React dashboard] -->|REST: create, list, cancel| A[Go / Gin API]
+    A -->|Atomic task + queue updates| R[(Redis)]
+    subgraph data_model["Redis data model"]
+      direction TB
+      Q[Ready priority sorted set]
+      D[Delayed retry sorted set]
+      P[Processing leases]
+      T[Task records]
+      DL[Dead-letter sorted set]
+      Q --- T
+      D --- T
+      P --- T
+      DL --- T
+    end
+    R --- Q
+    W[Go worker pool] -->|Claim / renew / finalize| R
+    W --> H[Task handlers]
+    W -->|Scan expired leases| R
+    R -->|Pub/Sub status events| A
+    A -->|WebSocket notifications| U
 ```
 
-1. The dashboard submits a task type, JSON payload, priority, and retry limit.
-2. The API assigns a UUID, sets the initial status to `pending`, and stores the task JSON in Redis under `task:<id>`.
-3. The task ID is added to the Redis sorted set `queue:priority`. Its score combines the requested priority with creation time.
-4. A worker pops the highest-scoring ID, loads its task record, marks it `running`, and executes the simulated handler.
-5. Status changes are published to the Redis Pub/Sub channel `tasks:status`. The API subscribes to that channel and forwards messages through its WebSocket hub to connected browsers.
-6. The dashboard initially loads task data over REST and then applies live WebSocket updates.
+**Execution path:** the API creates a task and ready-queue entry atomically. A worker claims the highest-priority ready task, moves it to the processing index and receives an attempt-specific lease token in the same transaction. It executes the handler, renewing the lease when needed. Only the current lease owner may complete or retry the task. On failure or expiration, the task moves to the delayed-retry queue or dead-letter queue, depending on its remaining retry budget.
 
-The API executable currently starts a worker pool of two goroutines as well as the HTTP server. A separate worker executable also exists and starts a two-worker pool. The API and worker can therefore be launched as separate processes, although the API also starts workers by default.
+On retry, the task remains `pending` with `next_attempt_at` set until eligible. The UI uses Pub/Sub notifications to refresh the authoritative REST state; reconnects and periodic snapshots compensate for missed messages.
 
-## Implemented features
+### State machine
 
-- Create tasks with a type, JSON payload, priority, and maximum retry count.
-- Store task records and queue entries in Redis.
-- Process work concurrently using a fixed-size Go worker pool.
-- View task details, status, and the task list through REST endpoints.
-- Cancel pending or running tasks. Simulated handlers check task status once per second and stop when they see cancellation.
-- Delete a task through the API.
-- View tasks grouped by status in a React Flow dashboard, with a task table and details panel.
-- Receive task and worker status messages over WebSockets, relayed across processes using Redis Pub/Sub.
-- Configure allowed browser origins for HTTP CORS and WebSocket upgrades.
+```mermaid
+stateDiagram-v2
+    [*] --> pending: create
+    pending --> running: atomic claim
+    running --> completed: successful attempt
+    running --> pending: retry budget remains / expired lease
+    running --> dead: retry budget exhausted
+    pending --> cancelled: cancel
+    running --> cancelled: cancel
+    completed --> [*]
+    cancelled --> [*]
+    dead --> [*]
+```
 
-## Task model and statuses
+| State | Meaning |
+| --- | --- |
+| `pending` | Ready for a worker, or waiting until its scheduled retry |
+| `running` | Claimed by a worker holding a lease |
+| `completed` | Handler succeeded and result was saved |
+| `cancelled` | Pending or running task was cancelled |
+| `dead` | Retry budget exhausted; error and task information retained |
+| `failed` | Legacy status supported by the dashboard; new failures transition directly to retry or dead |
 
-A task record contains an ID, type, JSON payload, priority, status, retry count, retry limit, creation time, and optional start/completion timestamps.
+### Redis data model
 
-Statuses represented in the application include `pending`, `running`, `completed`, `failed`, `cancelled`, and `dead`. The normal simulated execution path moves a task from `pending` to `running` to `completed`; cancellation can move it to `cancelled`.
-
-The Redis store also contains helper methods and data structures related to retries and dead tasks. The current worker path calls a retry method that is declared on the storage interface but is not implemented by the Redis store in this checkout. Lease renewal and stale-task recovery are also called by the worker but lack Redis-store implementations here. Treat retries, dead-letter handling, and recovery as incomplete rather than reliable current capabilities.
-
-## API
-
-| Method | Route | Behavior |
+| Key | Type | Purpose |
 | --- | --- | --- |
-| `GET` | `/test` | Basic API health-style response |
-| `POST` | `/api/task` | Create and enqueue a task |
-| `GET` | `/api/task/:id` | Fetch task details |
-| `GET` | `/api/task/:id/status` | Fetch task status |
-| `GET` | `/api/tasks` | List stored tasks |
-| `DELETE` | `/api/tasks/:id` | Delete a task |
-| `DELETE` | `/api/tasks/cancel/:id` | Request task cancellation |
-| `GET` | `/ws` | Upgrade to the task-status WebSocket |
+| `task:<id>` | JSON string | Authoritative task record |
+| `queue:priority` | Sorted set | Ready task IDs by priority and enqueue time |
+| `queue:delayed` | Sorted set | Task IDs scored by next eligibility time |
+| `tasks:processing` | Sorted set | Running task IDs scored by lease expiry |
+| `lease:<id>` | String | Private per-attempt ownership token |
+| `queue:dead` | Sorted set | Dead-letter records indexed by final failure time |
+| `tasks:<status>` | Set | Pending and terminal status indexes |
+| `tasks:status` | Pub/Sub channel | Task lifecycle and worker notices |
 
-Example task request:
+Redis server time provides a consistent clock across workers. Transitions use `WATCH` / `MULTI` / `EXEC` to change records and indexes together. A retry is an additional attempt, so `max_retries: 0` means exactly one attempt. The default is three additional attempts.
 
-```json
-{
-  "type": "generate_report",
-  "payload": {
-    "report_id": "weekly-summary",
-    "format": "pdf"
-  },
-  "priority": 2,
-  "max_retries": 3
-}
-```
+### Delivery guarantees and trade-offs
 
-The task type and payload are accepted as request data. Only the three known types have explicit branches in the executor, and those branches currently simulate work rather than invoke external services.
+- **At-least-once execution**, not exactly-once. An expired worker may have performed external work before another worker recovers its task. Fencing prevents outdated writes to task state; it cannot deduplicate external side effects. Checksum and echo handlers are deterministic, and real side-effecting integrations would need their own idempotency strategy.
+- Leases last 30 seconds, renew every 10 seconds and are scanned for expiration every 2 seconds. Delayed retries use exponential backoff from 1 second, capped at 16 seconds, plus up to 249 ms of jitter.
+- Redis Pub/Sub is best-effort, not a durable event log.
+- The current storage implementation targets a single Redis instance; distributed workers can be separate processes. Redis Cluster and high availability are not claimed.
+- Recovery after Redis itself restarts depends on Redis durability configuration. Local demo data should not be treated as a production data store.
 
-Example WebSocket task update:
+## Quick start
 
-```json
-{
-  "type": "taskUpdate",
-  "data": {
-    "taskId": "8c44f0c8-0000-4000-8000-000000000000",
-    "task": {
-      "id": "8c44f0c8-0000-4000-8000-000000000000",
-      "type": "generate_report",
-      "status": "running"
-    }
-  }
-}
-```
+### Prerequisites
 
-Worker messages use the `workerStatus` event type. WebSocket updates are transient notifications; clients should load the current task snapshot from REST when connecting or reconnecting.
+- Go 1.25.6
+- Node.js 24 and npm
+- Redis 7+ (local installation or Docker)
 
-## Technology
-
-- **Go and Gin:** API server and HTTP handlers.
-- **Goroutines and contexts:** Concurrent workers and cancellation/shutdown signaling.
-- **Redis:** Task JSON records, a priority sorted set, status indexes, and Pub/Sub.
-- **Gorilla WebSocket:** Persistent server-to-browser status updates.
-- **React and Vite:** Task creation form and dashboard.
-- **React Flow:** Visual grouping of tasks by status.
-
-## Run locally
-
-### Requirements
-
-- Go version matching `Server/go.mod` (Go 1.25.6)
-- Node.js and npm
-- Redis
-
-Start Redis locally, for example:
+Clone the repository:
 
 ```bash
-docker run --rm -p 6379:6379 redis:latest
+git clone https://github.com/Niranjan0524/taskforge.git
+cd taskforge
 ```
 
-Start the API from the `Server` directory:
+Start a disposable Redis instance (if Redis is already running locally, skip this command):
 
 ```bash
-go run ./cmd/api
+docker run --rm --name taskforge-redis -p 127.0.0.1:6379:6379 redis:7
 ```
 
-**Build note:** In this checkout, the Redis store does not yet implement every method required by the `Storage` interface (including retry and lease/recovery methods called by the worker). As a result, the Go API and worker entry points need those implementations before these commands can build successfully. The commands and configuration below describe the intended local setup.
-
-The API uses `localhost:6379` when no Redis setting is supplied and listens on port `8080` unless `PORT` is set. Redis can be configured with either `REDIS_ADDR` (for example `localhost:6379`) or `REDIS_URL` (for example `redis://localhost:6379`). The server loads a `.env` file if present.
-
-Start the frontend from the `Web` directory:
-
-```bash
-npm install
-npm run dev
-```
-
-The frontend defaults to the local API at port `8080`. Set `VITE_BACKEND_URL` to the backend base URL when they run on different hosts. Set `VITE_WS_URL` to override the WebSocket URL. The API's allowed origins can be configured with `ORIGIN_URL`.
-
-To run the separate worker executable instead:
+Start the API with its embedded worker pool in another terminal:
 
 ```bash
 cd Server
-go run ./cmd/worker
+go mod download
+go run ./cmd/api
 ```
 
-The API executable also starts its own two-worker pool, so running both executables results in both pools consuming from the same Redis queue.
+Start the dashboard in a third terminal:
 
-## Current limitations
+```bash
+cd Web
+npm ci
+npm run dev
+```
 
-- The REST middleware named `ValidateUser` currently allows requests through without validating a user or JWT. The API is **not JWT-protected** in this checkout.
-- Task implementations are simulations; no email, report, or image service is called.
-- Random failure simulation is present as a helper, but its invocation is commented out.
-- Retry, lease renewal, and stale-task recovery operations are incomplete in the Redis store. Exponential backoff is not implemented in the worker path.
-- The Redis store does not satisfy the full storage interface in this checkout, so the Go entry points do not currently compile until the missing methods are implemented.
-- The worker pops a task from the priority set before execution. Reliable recovery from a crash after a pop requires the missing lease/claim operations.
-- Redis Pub/Sub does not retain messages for disconnected clients. The frontend fetches a task snapshot through REST on initial load, but does not implement a full reconnect-and-reconcile workflow.
-- Task listing scans Redis keys and has no pagination or retention policy.
-- The default worker count is fixed at two in both entry points.
+Open the URL printed by Vite (normally `http://localhost:5173`). The development proxy forwards REST and WebSocket traffic to the API on `http://localhost:8080`.
 
-## Project layout
+### Run independent workers
+
+For a split deployment, start the API without its embedded workers, then start a separate worker process:
+
+```bash
+# Terminal 1, from Server/
+WORKER_COUNT=0 go run ./cmd/api
+
+# Terminal 2, from Server/ (same Redis instance)
+WORKER_COUNT=4 go run ./cmd/worker
+```
+
+Multiple worker processes may use the same Redis instance. Scale the pool independently of the API.
+
+### Configuration
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `REDIS_ADDR` | `localhost:6379` | Redis address |
+| `REDIS_URL` | unset | Redis URL, overrides `REDIS_ADDR` |
+| `HOST` | `127.0.0.1` | API bind address |
+| `PORT` | `8080` | API HTTP port |
+| `WORKER_COUNT` | `2` | Workers per process (0 allowed for API only) |
+| `ORIGIN_URL` | local origins | Comma-separated permitted browser origins |
+| `VITE_BACKEND_URL` | development proxy | Frontend backend base URL for separate deployment |
+| `VITE_WS_URL` | derived | Override WebSocket URL if necessary |
+
+The backend loads a local `.env` if present. Never commit credentials or build-time secrets. For a trusted container or hosted development environment, set `HOST=0.0.0.0` and the exact frontend URL in `ORIGIN_URL`. Public access requires authentication and authorization outside the current demo.
+
+## API
+
+| Method | Route | Description |
+| --- | --- | --- |
+| GET | `/healthz` | Redis connectivity health check |
+| POST | `/api/task` | Create a task |
+| GET | `/api/task/:id` | Retrieve record and result |
+| GET | `/api/task/:id/status` | Retrieve task status |
+| GET | `/api/tasks` | List task records |
+| DELETE | `/api/tasks/cancel/:id` | Cancel pending/running task |
+| DELETE | `/api/tasks/:id` | Delete a non-running record |
+| GET | `/ws` | WebSocket status notifications |
+
+Example: submit a checksum job.
+
+```bash
+curl -X POST http://localhost:8080/api/task \
+  -H 'Content-Type: application/json' \
+  -d '{"type":"checksum","payload":{"text":"abc","duration_ms":0},"priority":5,"max_retries":0}'
+```
+
+The API responds with HTTP `201` and the task ID. Retrieve it:
+
+```bash
+curl http://localhost:8080/api/task/<task-id>
+```
+
+When complete, the result contains:
+
+```json
+{
+  "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "bytes": 3
+}
+```
+
+### Demonstrate retry and dead-letter handling
+
+```bash
+curl -X POST http://localhost:8080/api/task \
+  -H 'Content-Type: application/json' \
+  -d '{"type":"custom","payload":{"fail":true,"duration_ms":0},"priority":5,"max_retries":1}'
+```
+
+The initial attempt fails, is retried after its backoff, then becomes `dead`. In the UI, inspect `retry_count`, `next_attempt_at`, and `last_error`.
+
+Task payloads must be JSON objects. `duration_ms` optionally controls the demo delay (0–30,000 ms). `checksum` computes SHA-256 for a string; `custom` returns a JSON echo; `send_email`, `generate_report`, and `resize_image` are explicitly simulated. `fail: true` deliberately fails any handler for testing. Unsupported task types or invalid input return HTTP 400; missing tasks return 404; invalid lifecycle operations return 409.
+
+## Testing
+
+```bash
+cd Server
+go test ./...                                  # Unit tests and compile checks
+go test -race -tags=integration ./...            # Real Redis integration tests
+go build ./cmd/...                             # API and worker entry points
+```
+
+The integration tests launch separate temporary Redis processes via Unix sockets; install the `redis-server` executable (or set `TASKFORGE_REDIS_BIN` to its path). They exercise priority selection, concurrent claims, retries, dead letters, lease expiry, fencing, cancellation and deletion without connecting to an existing database.
+
+```bash
+cd Web
+npm ci
+npm run lint
+npm run build
+```
+
+GitHub Actions is configured to run the backend integration suite, build checks, and frontend lint/build on pushes and pull requests.
+
+## Repository layout
 
 ```text
 Server/
-  cmd/api/                 HTTP API entry point
-  cmd/worker/              Standalone worker entry point
-  internals/handlers/      REST and WebSocket handlers
-  internals/Storage/       Storage interface and Redis implementation
-  internals/worker/        Worker pool and task executor
-  internals/config/        Redis and allowed-origin configuration
+  cmd/api/                       HTTP server, WebSocket subscriber
+  cmd/worker/                    Standalone worker process
+  internals/Storage/             Task and storage contracts
+  internals/Storage/redisStore/  Redis lifecycle transactions and tests
+  internals/worker/              Worker pool, handlers and lease heartbeats
+  internals/handlers/            REST and WebSocket handlers
+  internals/config/              Environment configuration
 Web/
-  src/api/                 Browser API client
-  src/pages/               Home, dashboard, and task creation pages
-  src/components/tasks/    Task table, flow, and detail components
+  src/api/                       HTTP client
+  src/pages/                     Task creation and dashboard
+  src/components/tasks/          Queue visualization and task details
+.github/workflows/ci.yml         Build and test workflow
 ```
 
-## Possible next steps
+## Current limitations
 
-- Complete and atomically implement task claiming, lease renewal, retries, and stale-task recovery.
-- Add bounded exponential backoff with jitter and a working dead-letter workflow.
-- Make task handlers idempotent so a retry cannot duplicate external side effects.
-- Add real authentication and per-user task ownership.
-- Add pagination, task retention, metrics, structured logs, and graceful worker shutdown.
-- Separate API and worker deployment so each can be scaled independently.
+- Single-operator demo: no JWT authentication or tenant isolation. Do not expose it to untrusted clients or submit confidential payloads.
+- No production external email/report/image adapters; simulated handlers only. No exactly-once external side-effect guarantee.
+- The list endpoint scans task records; pagination, retention, queue quotas and starvation prevention are future improvements.
+- Worker recovery handles process failure, not a Redis data-loss event. Redis persistence, backups and operational monitoring must be configured for real deployments.
+- Basic health checks and task inspection exist; aggregated worker metrics, tracing and load benchmarks are not yet provided.
+
+## Author
+
+Niranjan Alase · [GitHub](https://github.com/Niranjan0524) · [Portfolio](https://niranjan5.me/)

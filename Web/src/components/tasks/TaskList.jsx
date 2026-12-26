@@ -23,7 +23,7 @@ const WS_URL =
   import.meta.env.VITE_WS_URL ||
   (API_BASE_URL
     ? `${API_BASE_URL.replace(/^http/, 'ws').replace(/\/$/, '')}/ws`
-    : 'ws://localhost:8080/ws')
+    : `${window.location.origin.replace(/^http/, 'ws')}/ws`)
 
 const statusLabels = {
   pending: 'Pending',
@@ -61,7 +61,6 @@ function TaskList() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [activeTaskId, setActiveTaskId] = useState('')
-  const [workerRunning , setWorkerRunning] =useState(false);
 
   const taskCount = tasks.length
 
@@ -92,61 +91,83 @@ function TaskList() {
   }
 
   useEffect(() => {
-    let isMounted = true
+    let active = true
+    let ws
+    let reconnectTimer
+    let refreshTimer
+    let reconnectDelay = 500
+    let inFlight = false
+    let refreshAgain = false
 
-    async function loadInitialTasks() {
+    // Redis Pub/Sub can lose messages while disconnected. WebSocket events
+    // invalidate the snapshot; reconnect and polling also reconcile state.
+    async function refreshSnapshot() {
+      if (!active) return
+      if (inFlight) {
+        refreshAgain = true
+        return
+      }
+      inFlight = true
       try {
         const taskList = await getTasks()
-
-        if (isMounted) {
-          setTasks(taskList)
-        }
+        if (!active) return
+        setTasks(taskList)
+        setError('')
+        setSelectedTask((current) => current
+          ? taskList.find((task) => task.id === current.id) || null
+          : null)
       } catch (fetchError) {
-        if (isMounted) {
-          setError(fetchError.message)
-        }
+        if (active) setError(fetchError.message)
       } finally {
-        if (isMounted) {
+        inFlight = false
+        if (active) {
           setLoading(false)
+          if (refreshAgain) {
+            refreshAgain = false
+            refreshSnapshot()
+          }
         }
       }
     }
 
-    loadInitialTasks()
-
-    const ws=new WebSocket(WS_URL)
-
-    ws.onopen=()=>{
-      console.log("Connected");
+    function queueRefresh() {
+      clearTimeout(refreshTimer)
+      refreshTimer = setTimeout(refreshSnapshot, 100)
     }
 
-    ws.onmessage=(event)=>{
-      const res = JSON.parse(event.data);  
-      console.log(res);
-
-      if(res.type=="workerStatus"){
-        setWorkerRunning(res.data.status=="started" ? true:false)
+    function connect() {
+      if (!active) return
+      ws = new WebSocket(WS_URL)
+      ws.onopen = () => {
+        reconnectDelay = 500
+        refreshSnapshot()
       }
-      else{
-        updateTaskInList(res.data.taskId, res.data.task)
-        setSelectedTask(null)
-        toast.success(`Task ${shortId(res.data.taskId)} is ${res.data.task.status}.`,{
-          position: "bottom-right"
-        })
+      ws.onmessage = (event) => {
+        let message
+        try { message = JSON.parse(event.data) } catch { return }
+        if (message.type === 'taskUpdate' || message.type === 'taskDeleted') {
+          queueRefresh()
+        }
       }
+      ws.onclose = () => {
+        if (!active) return
+        reconnectTimer = setTimeout(connect, reconnectDelay)
+        reconnectDelay = Math.min(reconnectDelay * 2, 10000)
+      }
+      ws.onerror = () => ws.close()
     }
 
-    ws.onclose = () => {
-        console.log("Disconnected");
-    };
-
+    refreshSnapshot()
+    connect()
+    const poll = setInterval(refreshSnapshot, 10000)
     return () => {
-      isMounted = false
-      ws.close()
+      active = false
+      clearInterval(poll)
+      clearTimeout(refreshTimer)
+      clearTimeout(reconnectTimer)
+      if (ws) ws.close()
     }
   }, [])
-
-
 
   const updateTaskInList = (taskId, updates) => {
     setTasks((currentTasks) =>
@@ -226,6 +247,8 @@ function TaskList() {
   const handleCancelTask=async(taskId)=>{
     try{
       await cancelTask(taskId);
+      const task = await getTask(taskId);
+      updateTaskInList(taskId, task);
 
     } catch {
       toast.error("Error in cancelling task");
@@ -274,15 +297,7 @@ function TaskList() {
   
   return (<>
 
-      <TaskFlow tasks={tasks} workerRunning={workerRunning}/>
-      {/* <div
-      className={`fixed bottom-4 left-4 flex items-center gap-2 px-4 py-2 rounded-lg shadow-lg text-white ${
-        workerRunning ? "bg-green-600" : "bg-red-600"
-      }`}
-    >
-      <span className="h-3 w-3 rounded-full bg-white"></span>
-      <span>Worker {workerRunning ? "Running" : "Stopped"}</span>
-    </div> */}
+      <TaskFlow tasks={tasks}/>
     <div className="task-list-layout">
       
 
@@ -349,8 +364,9 @@ function TaskList() {
                       </button>
                       <button
                         aria-label="Delete task"
+                        title={task.status === 'running' ? 'Cancel the running task before deleting' : 'Delete task'}
                         className="icon-button danger"
-                        disabled={isActive}
+                        disabled={isActive || task.status === 'running'}
                         type="button"
                         onClick={() => handleDeleteTask(task.id)}
                       >
